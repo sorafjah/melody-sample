@@ -163,6 +163,12 @@ const MELODIES = [
 
 // last:true の曲（ふみきり）は、新しい曲を足しても、いつも一番うしろに並ぶ
 MELODIES.sort((a, b) => (a.last ? 1 : 0) - (b.last ? 1 : 0));
+// 一番上に出す順番：ざんねーん → ムキムキパワーアップ → できた！（のこりは、そのままの順番で下につづく）
+const TOP_ORDER = ['zannen', 'muscle', 'dekita'];
+MELODIES.sort((a, b) => {
+  const ia = TOP_ORDER.indexOf(a.id), ib = TOP_ORDER.indexOf(b.id);
+  return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
+});
 
 const TONE_NAME = {pinpon:'チャイムの{音|おと}', funya:'ふにゃふにゃした{音|おと}', kankan:'{踏|ふみ}{切|きり}の{音|おと}', brass:'ラッパの{音|おと}', musicbox:'オルゴールの{音|おと}', soft:'やわらかい{音|おと}', sine:'すんだ{音|おと}', square:'ピコピコした{音|おと}', bell:'かねの{音|おと}', airy:'ふんわりした{音|おと}', lead:'ピコピコした{音|おと}＋リズム', wood:'{木|き}の{音|おと}', drum:'{太|たい}{鼓|こ}の{音|おと}'};
 
