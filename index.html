@@ -454,6 +454,136 @@ function sayText(text, onEnd){ // タップの中で同期的に呼ぶ（iPad対
     return true;
   } catch(e){ if(onEnd) onEnd(); return false; }
 }
+
+// ---- ぴよよみあげ（chibi-tts）の声 ----
+// 同じ sorafjah.github.io の中にある /tts/ の部品を使う。声のデータは、はじめに1回だけダウンロードして端末にのこる。
+// 声が使えないとき（古いブラウザ・通信できない・まだ準備中）は、これまでどおり端末の声でよむ。
+const CHIBI_WORKER = '/tts/assets/tts.worker.js';
+const CHIBI_MODELS = {
+  base: null, // やまと・みお：Hugging Face の chibi-tts
+  sasayaki: { url: '/tts/models/chibi-tts-sasayaki-int4.gguf', sha256: '73204efc916ed1e2465a3ab0ee5671f975235150c3f0b4c24e7620765e309121' },
+  oneesan: { url: '/tts/models/chibi-tts-oneesan-int4.gguf', sha256: 'b7e62f7cca89b875d5cdd4d6bb6bb857cc5bbb11abed5bf267f8f3b594f136f2' }
+};
+const CHIBI_VOICE_MODEL = { yamato: 'base', mio: 'base', sasayaki: 'sasayaki', oneesan: 'oneesan' };
+const GREETING_VOICE_KEY = 'melody-greeting-voice';
+const chibiSlots = {};         // モデルごと { worker, state: 'loading' | 'ready' | 'error', fraction, pending }
+const chibiCache = new Map();  // 'こえ|ぶん' → { audio, sampleRate }（つくった声をおぼえておく）
+const chibiListeners = new Set();
+let chibiReq = 0, chibiNode = null, chibiToken = 0;
+
+function chibiSupported(){
+  try {
+    return typeof Worker !== 'undefined' && WebAssembly.validate(new Uint8Array([
+      0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
+  } catch(e){ return false; }
+}
+function chibiNotify(){ chibiListeners.forEach(f => { try { f(); } catch(e){} }); }
+function chibiEnsure(key){
+  if(chibiSlots[key]) return chibiSlots[key];
+  const slot = { worker: null, state: 'loading', fraction: 0, pending: new Map() };
+  chibiSlots[key] = slot;
+  try {
+    const w = new Worker(CHIBI_WORKER, { type: 'module' });
+    slot.worker = w;
+    w.onmessage = e => {
+      const m = e.data;
+      if(m.type === 'progress'){ slot.fraction = m.fraction; }
+      else if(m.type === 'ready'){ slot.state = 'ready'; }
+      else if(m.type === 'init-error'){ slot.state = 'error'; console.error(m.message); }
+      else if(m.type === 'audio' || m.type === 'speak-error'){
+        const p = slot.pending.get(m.id); slot.pending.delete(m.id);
+        if(p){ if(m.type === 'audio') p.resolve({ audio: m.audio, sampleRate: m.sampleRate }); else p.reject(new Error(m.message)); }
+      }
+      chibiNotify();
+    };
+    w.onerror = () => { slot.state = 'error'; chibiNotify(); };
+    w.postMessage({ type: 'init', model: CHIBI_MODELS[key] });
+  } catch(e){ slot.state = 'error'; }
+  return slot;
+}
+function chibiSynth(voice, text){
+  const slot = chibiSlots[CHIBI_VOICE_MODEL[voice]];
+  return new Promise((resolve, reject) => {
+    const id = ++chibiReq;
+    slot.pending.set(id, { resolve, reject });
+    slot.worker.postMessage({ type: 'speak', id, text, voice, speed: 1 });
+  });
+}
+function chibiPlay(r){
+  if(!ctx) return;
+  const buf = ctx.createBuffer(1, r.audio.length, r.sampleRate);
+  buf.copyToChannel(r.audio, 0);
+  let peak = 0; for(let i = 0; i < r.audio.length; i++){ const a = Math.abs(r.audio[i]); if(a > peak) peak = a; }
+  const g = ctx.createGain(); g.gain.value = peak > 0 ? Math.min(3, 0.9 / peak) : 1; // 小さい声（ささやき）も聞こえるように
+  const src = ctx.createBufferSource(); src.buffer = buf;
+  src.connect(g); g.connect(ctx.destination);
+  src.onended = () => { if(chibiNode === src) chibiNode = null; };
+  chibiNode = src; src.start();
+}
+function chibiStop(){
+  chibiToken++;
+  try { if(chibiNode) chibiNode.stop(); } catch(e){}
+  chibiNode = null;
+}
+// タップの中で呼ぶ。つくっておいた声があればすぐ、なければ今つくる（0.3秒ほど）。まだ準備中なら端末の声。
+function speakGreeting(el, text){
+  const sel = el.querySelector('.voice-sel');
+  const v = sel ? sel.value : 'device';
+  const token = ++chibiToken;
+  if(v === 'device' || !chibiSupported()){ sayText(text); return; }
+  const cached = chibiCache.get(v + '|' + text);
+  if(cached){ chibiPlay(cached); return; }
+  const slot = chibiSlots[CHIBI_VOICE_MODEL[v]];
+  if(slot && slot.state === 'ready'){
+    chibiSynth(v, text).then(r => {
+      chibiCache.set(v + '|' + text, r);
+      if(token === chibiToken) chibiPlay(r);
+    }).catch(() => { if(token === chibiToken) sayText(text); });
+    return;
+  }
+  sayText(text);
+}
+// おなまえ・こえ・チェックが変わったら、声のデータを用意して、あいさつをつくっておく
+function setupGreetingVoice(card){
+  const nameIn = card.querySelector('.name-in'), chk = card.querySelector('.voice-on'),
+        sel = card.querySelector('.voice-sel'), msg = card.querySelector('.chibi-msg');
+  try {
+    const saved = localStorage.getItem(GREETING_VOICE_KEY);
+    if(saved && [...sel.options].some(o => o.value === saved)) sel.value = saved;
+  } catch(e){}
+  if(!chibiSupported()){
+    sel.value = 'device';
+    [...sel.options].forEach(o => { if(o.value !== 'device') o.disabled = true; });
+  }
+  let timer = null;
+  const refresh = (start) => {
+    const v = sel.value;
+    if(v === 'device' || !chk.checked){ msg.textContent = ''; return; }
+    const key = CHIBI_VOICE_MODEL[v];
+    const slot = start ? chibiEnsure(key) : chibiSlots[key];
+    if(!slot){ msg.textContent = ''; return; }
+    if(slot.state === 'loading'){
+      msg.textContent = 'こえを じゅんびちゅう…' + (slot.fraction ? ' ' + Math.round(slot.fraction * 100) + '%' : '') + '（はじめは すこし じかんが かかるよ）';
+    } else if(slot.state === 'error'){
+      msg.textContent = 'このたんまつでは、ふつうの こえで よむよ。';
+    } else {
+      msg.textContent = 'こえの じゅんび OK';
+      const name = nameIn.value.trim();
+      if(name){
+        const text = nameText(name) + '、ハッピーバースデー！';
+        if(!chibiCache.has(v + '|' + text)) chibiSynth(v, text).then(r => chibiCache.set(v + '|' + text, r)).catch(() => {});
+      }
+    }
+  };
+  chibiListeners.add(() => refresh(false));
+  nameIn.addEventListener('focus', () => refresh(true));
+  nameIn.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => refresh(true), 400); });
+  chk.addEventListener('change', () => refresh(true));
+  sel.addEventListener('change', () => {
+    try { localStorage.setItem(GREETING_VOICE_KEY, sel.value); } catch(e){}
+    refresh(true);
+  });
+}
 function nameText(name){
   return /(さん|くん|君|ちゃん|先生|様)$/.test(name) ? name : name + 'さん';
 }
@@ -463,6 +593,7 @@ function stopPlaying(){
 }
 function stopAll(){
   try { if('speechSynthesis' in window) speechSynthesis.cancel(); } catch(e){}
+  chibiStop();
   if(bus && ctx){ const b = bus; b.gain.setTargetAtTime(0, ctx.currentTime, .03); setTimeout(() => b.disconnect(), 300); bus = null; }
 }
 function resetCard(id){
@@ -484,7 +615,7 @@ function play(mel){
   if(mel.voice){
     const name = el.querySelector('.name-in').value.trim();
     if(el.querySelector('.voice-on').checked && name){
-      sayText(nameText(name) + '、ハッピーバースデー！');
+      speakGreeting(el, nameText(name) + '、ハッピーバースデー！');
       if(bus){ // こえが聞こえやすいように、はじめは音楽を小さく
         const n = ctx.currentTime;
         bus.gain.cancelScheduledValues(n);
@@ -592,6 +723,17 @@ MELODIES.forEach(mel => {
       <label for="name-${mel.id}">おなまえ</label>
       <input type="text" id="name-${mel.id}" class="name-in" value="" placeholder="なまえをいれてね" maxlength="12" autocomplete="off">
       <label class="chk" for="voice-${mel.id}"><input type="checkbox" id="voice-${mel.id}" class="voice-on" checked>こえもいれる</label>
+    </div>
+    <div class="opt">
+      <label for="vsel-${mel.id}">こえのしゅるい</label>
+      <select id="vsel-${mel.id}" class="voice-sel">
+        <option value="mio">みお</option>
+        <option value="yamato">やまと</option>
+        <option value="oneesan">おねえさん</option>
+        <option value="sasayaki">ささやき</option>
+        <option value="device">この たんまつの こえ</option>
+      </select>
+      <p class="msg chibi-msg" aria-live="polite"></p>
     </div>` : ''}
     <div class="row">
       <button class="play" type="button" id="play-${mel.id}">きいてみる</button>
@@ -603,6 +745,7 @@ MELODIES.forEach(mel => {
   card.querySelectorAll('.copy').forEach(b => b.innerHTML = R(b.innerHTML));
   card.querySelector('.copy-parts').addEventListener('click', () => copyText(snippet([mel]), card.querySelector('.copy-msg')));
   grid.appendChild(card);
+  if(mel.voice) setupGreetingVoice(card);
 });
 
 // ---- よみあげカード：いれた文字をそのまま声でよむ ----
