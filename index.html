@@ -71,6 +71,18 @@ button:focus-visible{outline:3px solid var(--ink);outline-offset:2px}
     <p class="msg" id="copy-all-msg" aria-live="polite" style="align-self:center"></p>
   </div>
   <p class="foot">「<ruby>部<rt>ぶ</rt></ruby><ruby>品<rt>ひん</rt></ruby>をコピー」をおすと、<ruby>音<rt>おと</rt></ruby>を<ruby>鳴<rt>な</rt></ruby>らすプログラムとメロディーのデータが、ひとまとめにコピーされるよ。ほかのタイマーを<ruby>作<rt>つく</rt></ruby>っている<ruby>会話<rt>かいわ</rt></ruby>に<ruby>貼<rt>は</rt></ruby>って、「これを<ruby>組<rt>く</rt></ruby>みこんで」とたのんでね。</p>
+  <details class="credits" style="max-width:760px;margin:20px auto 0;font-size:.85rem;color:var(--sub);line-height:1.8">
+    <summary style="cursor:pointer;font-weight:700;min-height:44px;display:flex;align-items:center">ハッピーバースデーの声について・クレジット</summary>
+    <p style="margin:4px 0">ハッピーバースデーの声は、AIで作られた合成音声（やまと・みお）です。文章を声に変える処理は、お使いの端末のブラウザの中で行われ、入力した名前は外部に送られません。はじめの1回だけ、声のデータ（約10MB）をダウンロードして端末に保存します。声の処理は <a href="../tts/" target="_blank" rel="noopener">ぴよよみあげ</a> の部品を使っています。</p>
+    <ul style="margin:4px 0;padding-left:1.4em">
+      <li><a href="https://github.com/simulacra-inc/chibi-tts" target="_blank" rel="noopener">chibi-tts</a> / <a href="https://github.com/simulacra-inc/chibi-runtime" target="_blank" rel="noopener">chibi-runtime</a>（simulacra-inc、Apache License 2.0）</li>
+      <li>chibi-yomi（読みとアクセントの推定、simulacra-inc、Apache License 2.0）</li>
+      <li>Irodori-TTS（Aratako、MIT License）：chibi-ttsの学習に使われた先生役の音声合成モデル</li>
+      <li>そのほかの利用ライブラリは <a href="../tts/THIRD-PARTY-NOTICES.txt" target="_blank" rel="noopener">THIRD-PARTY-NOTICES</a> を見てください。</li>
+    </ul>
+    <p style="margin:4px 0">合成音声は、名前の読みやアクセントをまちがえることがあります。使う前に聞いて確かめてください。</p>
+  </details>
+
 </div>
 
 <script>
@@ -528,9 +540,9 @@ function chibiStop(){
 // タップの中で呼ぶ。つくっておいた声があればすぐ、なければ今つくる（0.3秒ほど）。まだ準備中なら端末の声。
 function speakGreeting(el, text){
   const sel = el.querySelector('.voice-sel');
-  const v = sel ? sel.value : 'device';
+  const v = sel ? sel.value : 'yamato';
   const token = ++chibiToken;
-  if(v === 'device' || !chibiSupported()){ sayText(text); return; }
+  if(!chibiSupported()){ sayText(text); return; }
   const cached = chibiCache.get(v + '|' + text);
   if(cached){ chibiPlay(cached); return; }
   const slot = chibiSlots[CHIBI_VOICE_MODEL[v]];
@@ -551,14 +563,10 @@ function setupGreetingVoice(card){
     const saved = localStorage.getItem(GREETING_VOICE_KEY);
     if(saved && [...sel.options].some(o => o.value === saved)) sel.value = saved;
   } catch(e){}
-  if(!chibiSupported()){
-    sel.value = 'device';
-    [...sel.options].forEach(o => { if(o.value !== 'device') o.disabled = true; });
-  }
   let timer = null;
   const refresh = (start) => {
     const v = sel.value;
-    if(v === 'device' || !chk.checked){ msg.textContent = ''; return; }
+    if(!chibiSupported() || !chk.checked){ msg.textContent = ''; return; }
     const key = CHIBI_VOICE_MODEL[v];
     const slot = start ? chibiEnsure(key) : chibiSlots[key];
     if(!slot){ msg.textContent = ''; return; }
@@ -727,11 +735,8 @@ MELODIES.forEach(mel => {
     <div class="opt">
       <label for="vsel-${mel.id}">こえのしゅるい</label>
       <select id="vsel-${mel.id}" class="voice-sel">
+        <option value="yamato" selected>やまと</option>
         <option value="mio">みお</option>
-        <option value="yamato">やまと</option>
-        <option value="oneesan">おねえさん</option>
-        <option value="sasayaki">ささやき</option>
-        <option value="device">この たんまつの こえ</option>
       </select>
       <p class="msg chibi-msg" aria-live="polite"></p>
     </div>` : ''}
